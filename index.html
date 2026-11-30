@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mis clases de baile</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#222222">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  body{font-family:system-ui,sans-serif;margin:0 auto;padding:16px;max-width:900px;background:#fafafa;color:#222}
+  h1{font-size:22px} h2{font-size:18px;margin:4px 0 10px}
+  button{padding:8px 12px;border:1px solid #bbb;border-radius:8px;background:#fff;cursor:pointer;font-size:14px;margin:2px}
+  button.primary{background:#222;color:#fff;border-color:#222}
+  input,select{padding:7px;border:1px solid #bbb;border-radius:6px;font-size:14px;margin:3px 0;width:100%;box-sizing:border-box}
+  .card{background:#fff;border:1px solid #e0e0e0;border-radius:10px;padding:12px;margin:10px 0}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .row > *{flex:1 1 150px}
+  .row > button{flex:0 0 auto}
+  video{width:100%;max-height:420px;background:#000;border-radius:8px}
+  .mirror{transform:scaleX(-1)}
+  .step{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid #eee;flex-wrap:wrap}
+  .step .t{font-family:monospace;min-width:56px;color:#555}
+  .step .txt{flex:1 1 200px}
+  .muted{color:#777;font-size:13px}
+  .clickable{cursor:pointer}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<h1>Mis clases de baile</h1>
+<nav>
+  <button id="tabLib" class="primary">Biblioteca</button>
+  <button id="tabRev">Repaso <span id="dueCount"></span></button>
+  <button id="tabCloud">Nube <span id="cloudDot"></span></button>
+</nav>
+
+<section id="library">
+  <div class="card">
+    <h2>Subir vídeo de la clase</h2>
+    <input type="file" id="file" accept="video/*">
+    <div class="row">
+      <input id="vTitle" placeholder="Título (ej. Bachata, vueltas básicas)">
+      <input id="vDate" type="date">
+      <select id="vStyle"><option>Bachata</option><option>Salsa</option></select>
+    </div>
+    <div class="row">
+      <input id="vSong" placeholder="Canción">
+      <input id="vArtist" placeholder="Artista">
+      <input id="vBpm" type="number" placeholder="BPM">
+    </div>
+    <p><button id="save" class="primary">Guardar</button></p>
+  </div>
+  <div id="list"></div>
+</section>
+
+<section id="cloud" class="hidden">
+  <div class="card">
+    <h2>Nube (sincronizar tus aparatos)</h2>
+    <p class="muted">Todo se cifra con tu contraseña antes de salir del aparato. Usa siempre la misma en todos.</p>
+    <input id="cRepo" placeholder="Repositorio privado (usuario/nombre)">
+    <input id="cToken" type="password" placeholder="Llave de GitHub (token)">
+    <input id="cPass" type="password" placeholder="Contraseña">
+    <p><button id="cSave" class="primary">Guardar y sincronizar</button>
+    <button id="cNow">Sincronizar ahora</button></p>
+    <p class="muted" id="cStatus">Sin configurar.</p>
+  </div>
+</section>
+
+<section id="detail" class="hidden">
+  <button id="back">← Volver</button>
+  <div class="card">
+    <h2 id="dTitle"></h2>
+    <p class="muted" id="dMeta"></p>
+    <video id="player" controls playsinline></video>
+    <div class="row" style="margin-top:8px">
+      <select id="rate">
+        <option value="0.5">0,5x</option>
+        <option value="0.75">0,75x</option>
+        <option value="1" selected>1x</option>
+      </select>
+      <button id="mirror">Espejo</button>
+      <button id="setA">Marcar A</button>
+      <button id="setB">Marcar B</button>
+      <button id="loop">Bucle A-B: no</button>
+    </div>
+    <p class="muted" id="songLinks"></p>
+    <p><button id="dl" class="hidden">Descargar vídeo de la nube</button> <button id="delVid">Borrar vídeo</button></p>
+  </div>
+  <div class="card">
+    <h2>Pasos</h2>
+    <div class="row">
+      <input id="stepText" placeholder="Paso (ej. cuenta 5-6-7-8)">
+      <button id="addStep" class="primary">Añadir en este momento</button>
+    </div>
+    <p>
+      <button id="transcribe">Transcribir la voz de la profesora</button>
+      <span class="muted" id="trStatus"></span>
+    </p>
+    <p>
+      <button id="speakAll">Leer pasos en voz alta</button>
+      <button id="stopSpeak">Parar</button>
+    </p>
+    <div id="steps"></div>
+  </div>
+</section>
+
+<section id="review" class="hidden">
+  <div class="card">
+    <h2>Pasos para repasar hoy</h2>
+    <div id="reviewList"></div>
+  </div>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+const INTERVALS = [1, 2, 4, 7, 14, 30]; // días entre repasos
+let db, current = null, objUrl = null;
+let loopA = null, loopB = null, looping = false, speaking = false;
+
+// ---------- Base de datos local (IndexedDB) ----------
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('bailes', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('videos', { keyPath: 'id' });
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+const store = mode => db.transaction('videos', mode).objectStore('videos');
+const reqP = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const allVideos = () => reqP(store('readonly').getAll());
+const getVideo = id => reqP(store('readonly').get(id));
+const putRaw = v => reqP(store('readwrite').put(v));
+const delRaw = id => reqP(store('readwrite').delete(id));
+const putVideo = v => { v.updated = Date.now(); schedSync(); return putRaw(v); };
+
+const fmt = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+function show(sec) {
+  ['library', 'detail', 'review', 'cloud'].forEach(s => $(s).classList.toggle('hidden', s !== sec));
+}
+
+// ---------- Biblioteca ----------
+async function renderList() {
+  const vids = (await allVideos()).sort((a, b) => b.date.localeCompare(a.date));
+  const list = $('list');
+  list.innerHTML = vids.length ? '' : '<p class="muted">Aún no hay vídeos.</p>';
+  for (const v of vids) {
+    const d = document.createElement('div');
+    d.className = 'card clickable';
+    d.innerHTML = '<strong></strong><div class="muted"></div>';
+    d.querySelector('strong').textContent = v.title;
+    d.querySelector('.muted').textContent =
+      `${v.date} · ${v.style} · ${v.song || 'sin canción'}${v.artist ? ' - ' + v.artist : ''} · ${v.steps.length} pasos${v.inCloud ? ' · nube' : ''}${v.blob ? '' : ' · vídeo no está en este aparato'}`;
+    d.onclick = () => openVideo(v.id);
+    list.appendChild(d);
+  }
+}
+
+$('save').onclick = async () => {
+  let f = $('file').files[0];
+  if (!f || !$('vTitle').value || !$('vDate').value) { alert('Falta el vídeo, el título o la fecha'); return; }
+  if (f.size > 60e6) {
+    if (!HTMLVideoElement.prototype.captureStream || !window.MediaRecorder) { alert('El vídeo pesa más de 60 MB y este navegador no puede comprimirlo. Usa Chrome o reduce la calidad al compartirlo.'); return; }
+    if (!confirm('Pesa más de 60 MB. Se comprimirá reproduciéndolo entero (dura lo mismo que el vídeo y se oirá). ¿Seguir?')) return;
+    f = await compressVideo(f);
+  }
+  await putVideo({
+    id: crypto.randomUUID(), title: $('vTitle').value, date: $('vDate').value,
+    style: $('vStyle').value, song: $('vSong').value, artist: $('vArtist').value,
+    bpm: $('vBpm').value, blob: f, mime: f.type, steps: []
+  });
+  ['file', 'vTitle', 'vSong', 'vArtist', 'vBpm'].forEach(i => $(i).value = '');
+  renderList();
+};
+
+// ---------- Detalle del vídeo ----------
+async function openVideo(id) {
+  current = await getVideo(id);
+  if (objUrl) URL.revokeObjectURL(objUrl);
+  const has = !!current.blob;
+  $('player').classList.toggle('hidden', !has);
+  $('dl').classList.toggle('hidden', has || !current.inCloud);
+  if (has) { objUrl = URL.createObjectURL(current.blob); $('player').src = objUrl; } else $('player').removeAttribute('src');
+  loopA = loopB = null; looping = false; updateLoopLabel();
+  $('dTitle').textContent = current.title;
+  $('dMeta').textContent = `${current.date} · ${current.style}${current.bpm ? ' · ' + current.bpm + ' BPM' : ''}`;
+
+  const box = $('songLinks');
+  box.innerHTML = '';
+  if (current.song) {
+    const q = encodeURIComponent(`${current.song} ${current.artist || ''}`);
+    const sp = document.createElement('a');
+    sp.href = 'https://open.spotify.com/search/' + q; sp.target = '_blank'; sp.textContent = 'Buscar en Spotify';
+    const yt = document.createElement('a');
+    yt.href = 'https://www.youtube.com/results?search_query=' + q; yt.target = '_blank'; yt.textContent = 'Buscar en YouTube';
+    box.append(`Canción: ${current.song}${current.artist ? ' - ' + current.artist : ''}  `, sp, ' · ', yt);
+  }
+  renderSteps();
+  show('detail');
+}
+
+$('back').onclick = () => { $('player').pause(); speaking = false; speechSynthesis.cancel(); show('library'); renderList(); };
+$('rate').onchange = () => { $('player').playbackRate = +$('rate').value; };
+$('mirror').onclick = () => $('player').classList.toggle('mirror');
+$('setA').onclick = () => { loopA = $('player').currentTime; updateLoopLabel(); };
+$('setB').onclick = () => { loopB = $('player').currentTime; updateLoopLabel(); };
+$('loop').onclick = () => { looping = !looping; updateLoopLabel(); };
+$('player').ontimeupdate = () => {
+  const p = $('player');
+  if (looping && loopA != null && loopB != null && loopB > loopA && p.currentTime >= loopB) p.currentTime = loopA;
+};
+function updateLoopLabel() {
+  const a = loopA == null ? '-' : fmt(loopA), b = loopB == null ? '-' : fmt(loopB);
+  $('loop').textContent = `Bucle A-B: ${looping ? 'sí' : 'no'} (${a} → ${b})`;
+}
+
+// ---------- Pasos ----------
+function renderSteps() {
+  current.steps.sort((a, b) => a.t - b.t);
+  const box = $('steps');
+  box.innerHTML = '';
+  current.steps.forEach((s, i) => {
+    const r = document.createElement('div');
+    r.className = 'step';
+    r.innerHTML = '<span class="t"></span><span class="txt"></span><button>Ir</button><button>Borrar</button>';
+    r.querySelector('.t').textContent = fmt(s.t);
+    r.querySelector('.txt').textContent = s.text;
+    const [go, del] = r.querySelectorAll('button');
+    go.onclick = () => { $('player').currentTime = s.t; $('player').play(); };
+    del.onclick = async () => { current.steps.splice(i, 1); await putVideo(current); renderSteps(); };
+    box.appendChild(r);
+  });
+}
+
+$('addStep').onclick = async () => {
+  const text = $('stepText').value.trim();
+  if (!text) return;
+  current.steps.push({ t: +$('player').currentTime.toFixed(2), text, level: 0, due: Date.now() });
+  await putVideo(current);
+  $('stepText').value = '';
+  renderSteps();
+};
+
+function speak(text) {
+  return new Promise(res => {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'es-ES';
+    u.onend = res;
+    u.onerror = res;
+    speechSynthesis.speak(u);
+  });
+}
+
+$('speakAll').onclick = async () => {
+  speaking = true;
+  const p = $('player');
+  p.pause();
+  for (const s of [...current.steps].sort((a, b) => a.t - b.t)) {
+    if (!speaking) break;
+    p.currentTime = s.t;
+    await speak(s.text);
+  }
+};
+$('stopSpeak').onclick = () => { speaking = false; speechSynthesis.cancel(); $('player').pause(); };
+
+// ---------- Repaso (repetición espaciada sencilla) ----------
+async function renderReview() {
+  const vids = await allVideos();
+  const now = Date.now();
+  const due = [];
+  vids.forEach(v => v.steps.forEach(s => { if (s.due <= now) due.push({ v, s }); }));
+  $('dueCount').textContent = due.length ? `(${due.length})` : '';
+  const box = $('reviewList');
+  box.innerHTML = due.length ? '' : '<p class="muted">Nada pendiente hoy. ¡Bien!</p>';
+  for (const { v, s } of due) {
+    const r = document.createElement('div');
+    r.className = 'step';
+    r.innerHTML = '<span class="t clickable"></span><span class="txt"></span><button>Lo sé</button><button>Me cuesta</button>';
+    r.querySelector('.t').textContent = v.title;
+    r.querySelector('.txt').textContent = `${s.text} (${fmt(s.t)})`;
+    r.querySelector('.t').onclick = () => openVideo(v.id);
+    const [ok, hard] = r.querySelectorAll('button');
+    ok.onclick = () => grade(v, s, true);
+    hard.onclick = () => grade(v, s, false);
+    box.appendChild(r);
+  }
+}
+
+async function grade(v, s, knewIt) {
+  s.level = knewIt ? Math.min(s.level + 1, INTERVALS.length - 1) : 0;
+  s.due = Date.now() + INTERVALS[s.level] * 86400000;
+  await putVideo(v);
+  renderReview();
+}
+
+$('tabLib').onclick = () => { show('library'); renderList(); };
+$('tabRev').onclick = () => { show('review'); renderReview(); };
+
+(async () => {
+  db = await openDB();
+  $('vDate').value = new Date().toISOString().slice(0, 10);
+  renderList();
+  renderReview();
+})();
+</script>
+<script>
+// ---------- Nube: copia cifrada en un repositorio privado de GitHub ----------
+const GH = 'https://api.github.com';
+const sess = { key: null, salt: null, pw: '' };
+let syncing = false, again = false, syncTimer = null;
+const cfg = () => JSON.parse(localStorage.getItem('nubeCfg') || '{}');
+const cStatus = t => { $('cStatus').textContent = t; };
+const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+const hdr = a => ({ Authorization: 'Bearer ' + cfg().token, Accept: a || 'application/vnd.github+json' });
+const url = p => `${GH}/repos/${cfg().repo}/contents/${p}`;
+
+async function deriveKey(pw, salt) {
+  const m = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 250000, hash: 'SHA-256' }, m, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function enc(buf) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, sess.key, buf));
+  const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12); return out;
+}
+const dec = u8 => crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8.slice(0, 12) }, sess.key, u8.slice(12));
+
+async function ghInfo(path) {
+  const r = await fetch(url(path), { headers: hdr(), cache: 'no-store' });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(r.status === 401 ? 'Llave de GitHub no válida' : 'GitHub: error ' + r.status);
+  return r.json();
+}
+async function ghRaw(path) {
+  const r = await fetch(url(path), { headers: hdr('application/vnd.github.raw+json'), cache: 'no-store' });
+  if (!r.ok) throw new Error('GitHub: error ' + r.status);
+  return new Uint8Array(await r.arrayBuffer());
+}
+async function putFile(path, u8, sha) {
+  const send = s => fetch(url(path), { method: 'PUT', headers: hdr(), body: JSON.stringify({ message: 'datos', content: b64(u8), ...(s ? { sha: s } : {}) }) });
+  let r = await send(sha);
+  if (r.status === 422 || r.status === 409) { const i = await ghInfo(path); if (i) r = await send(i.sha); }
+  if (!r.ok) throw new Error('No se pudo subir (error ' + r.status + ')');
+}
+const metaOf = v => { const { blob, ...m } = v; return m; };
+
+async function syncNow() {
+  const c = cfg();
+  if (!c.repo || !c.token) { cStatus('Falta repositorio o llave.'); return; }
+  if (!sess.pw) { cStatus('Escribe la contraseña y pulsa Guardar.'); return; }
+  if (syncing) { again = true; return; }
+  syncing = true;
+  try {
+    cStatus('Sincronizando...');
+    const info = await ghInfo('data.enc');
+    let remote = { videos: [], deleted: {} };
+    if (info) {
+      const u8 = await ghRaw('data.enc');
+      const salt = u8.slice(0, 16);
+      if (!sess.key || !sess.salt || b64(sess.salt) !== b64(salt)) { sess.salt = salt; sess.key = await deriveKey(sess.pw, salt); }
+      try { remote = JSON.parse(new TextDecoder().decode(await dec(u8.slice(16)))); }
+      catch { sess.key = null; throw new Error('Contraseña incorrecta'); }
+    } else if (!sess.key) {
+      sess.salt = crypto.getRandomValues(new Uint8Array(16));
+      sess.key = await deriveKey(sess.pw, sess.salt);
+    }
+    const del = { ...(remote.deleted || {}), ...JSON.parse(localStorage.getItem('baileDel') || '{}') };
+    localStorage.setItem('baileDel', JSON.stringify(del));
+    const L = new Map((await allVideos()).map(v => [v.id, v]));
+    const R = new Map((remote.videos || []).map(v => [v.id, v]));
+    const merged = []; let changed = false;
+    for (const id of new Set([...L.keys(), ...R.keys()])) {
+      const l = L.get(id), r = R.get(id);
+      if (del[id]) { if (l) await delRaw(id); continue; }
+      if (l && (!r || (l.updated || 0) > (r.updated || 0))) { merged.push(metaOf(l)); changed = true; }
+      else if (r && (!l || (r.updated || 0) > (l.updated || 0))) { await putRaw({ ...r, blob: l ? l.blob : null }); merged.push(r); }
+      else { merged.push(r); if (r.inCloud && !l.inCloud) await putRaw({ ...l, inCloud: true }); }
+    }
+    const L2 = new Map((await allVideos()).map(v => [v.id, v]));
+    let skipped = 0;
+    for (const m of merged) {
+      const l = L2.get(m.id);
+      if (l && l.blob && !m.inCloud) {
+        if (l.blob.size > 70e6) { skipped++; continue; }
+        cStatus('Subiendo vídeo: ' + m.title + '...');
+        await putFile('videos/' + m.id + '.enc', await enc(await l.blob.arrayBuffer()));
+        m.inCloud = true; await putRaw({ ...l, inCloud: true }); changed = true;
+      }
+    }
+    if (changed || !info || JSON.stringify(del) !== JSON.stringify(remote.deleted || {})) {
+      const body = await enc(new TextEncoder().encode(JSON.stringify({ videos: merged, deleted: del })));
+      const out = new Uint8Array(16 + body.length); out.set(sess.salt); out.set(body, 16);
+      await putFile('data.enc', out, info && info.sha);
+    }
+    $('cloudDot').textContent = '✓';
+    cStatus('Sincronizado a las ' + new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }) + (skipped ? `. ${skipped} vídeo(s) pesan más de 70 MB y no se subieron.` : ''));
+    renderList(); renderReview();
+  } catch (e) { $('cloudDot').textContent = '!'; cStatus('Error: ' + e.message); }
+  finally { syncing = false; if (again) { again = false; schedSync(); } }
+}
+function schedSync() {
+  if (!sess.pw || !cfg().repo) return;
+  clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 4000);
+}
+
+$('tabCloud').onclick = () => { show('cloud'); };
+$('cSave').onclick = () => {
+  localStorage.setItem('nubeCfg', JSON.stringify({ repo: $('cRepo').value.trim(), token: $('cToken').value.trim() }));
+  if ($('cPass').value !== sess.pw) sess.key = null;
+  sess.pw = $('cPass').value; $('cPass').value = '';
+  syncNow();
+};
+$('cNow').onclick = syncNow;
+document.addEventListener('visibilitychange', () => { if (!document.hidden) schedSync(); });
+(() => { const c = cfg(); $('cRepo').value = c.repo || ''; $('cToken').value = c.token || '';
+  if (c.repo) cStatus('Escribe tu contraseña y pulsa Guardar para sincronizar.'); })();
+
+$('dl').onclick = async () => {
+  try {
+    if (!sess.key) { await syncNow(); if (!sess.key) return; }
+    $('dl').textContent = 'Descargando...';
+    const plain = await dec(await ghRaw('videos/' + current.id + '.enc'));
+    current = { ...(await getVideo(current.id)), blob: new Blob([plain], { type: current.mime || 'video/mp4' }) };
+    await putRaw(current);
+    openVideo(current.id);
+  } catch (e) { alert('No se pudo descargar: ' + e.message); }
+  $('dl').textContent = 'Descargar vídeo de la nube';
+};
+$('delVid').onclick = async () => {
+  if (!confirm('¿Borrar este vídeo y sus pasos en todos tus aparatos?')) return;
+  const d = JSON.parse(localStorage.getItem('baileDel') || '{}'); d[current.id] = Date.now();
+  localStorage.setItem('baileDel', JSON.stringify(d));
+  await delRaw(current.id); schedSync();
+  $('back').onclick();
+};
+
+// ---------- Comprimir vídeos grandes (se reproduce y se regraba a menos calidad) ----------
+async function compressVideo(file) {
+  const v = document.createElement('video');
+  v.src = URL.createObjectURL(file); v.playsInline = true;
+  await new Promise(r => v.onloadedmetadata = r);
+  const mime = ['video/webm;codecs=vp9,opus', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m));
+  const rec = new MediaRecorder(v.captureStream(), { mimeType: mime, videoBitsPerSecond: 1500000, audioBitsPerSecond: 64000 });
+  const chunks = []; rec.ondataavailable = e => chunks.push(e.data);
+  const done = new Promise(r => rec.onstop = r);
+  v.onended = () => rec.stop();
+  const tick = setInterval(() => { $('save').textContent = `Comprimiendo ${Math.round(100 * v.currentTime / v.duration)}%`; }, 500);
+  rec.start(1000); await v.play(); await done;
+  clearInterval(tick); $('save').textContent = 'Guardar';
+  return new File([new Blob(chunks, { type: 'video/webm' })], file.name.replace(/\.\w+$/, '') + '.webm', { type: 'video/webm' });
+}
+</script>
+<script type="module">
+// Transcripción local con Whisper (corre en tu navegador; la primera vez descarga el modelo, unos 80 MB)
+let asr = null;
+$('transcribe').onclick = async () => {
+  const st = $('trStatus');
+  try {
+    if (!current) return;
+    if (current.steps.length && !confirm('Se añadirán frases a los pasos que ya tienes. ¿Seguir?')) return;
+    st.textContent = 'Leyendo el audio del vídeo...';
+    const buf = await current.blob.arrayBuffer();
+    const ctx = new AudioContext({ sampleRate: 16000 });
+    const decoded = await ctx.decodeAudioData(buf);
+    const audio = decoded.getChannelData(0);
+    if (!asr) {
+      st.textContent = 'Descargando el modelo (solo la primera vez)...';
+      const { pipeline } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3');
+      asr = await pipeline('automatic-speech-recognition', 'Xenova/whisper-base');
+    }
+    st.textContent = 'Transcribiendo... puede tardar unos minutos.';
+    const out = await asr(audio, { language: 'spanish', task: 'transcribe', chunk_length_s: 30, return_timestamps: true });
+    const chunks = out.chunks || [];
+    chunks.forEach(c => {
+      const text = c.text.trim();
+      if (text) current.steps.push({ t: +(c.timestamp[0] || 0).toFixed(2), text, level: 0, due: Date.now() });
+    });
+    await putVideo(current);
+    renderSteps();
+    st.textContent = `Listo: ${chunks.length} frases añadidas. Borra las que no sean pasos.`;
+  } catch (e) {
+    st.textContent = 'Error: ' + e.message;
+  }
+};
+</script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();</script>
+</body>
+</html>
